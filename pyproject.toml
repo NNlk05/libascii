@@ -38,12 +38,12 @@ audio = [
     "playsound3>=3.3.2",
 ]
 dev = [
-    "pip-licenses>=5.5.5",
+    "pip-licenses>=6.0.2",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.6",
-    "uncomment>=3.12.1",
-    "ty>=0.0.108",
+    "ruff>=0.17.8",
+    "uncomment>=3.12.3",
+    "ty>=1.5.0",
 ]
 
 [project.optional-dependencies]
