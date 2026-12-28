@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-28
+
 ### Added
 
 #### API
@@ -449,6 +451,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `demos/tetris.py`: Fixed gravity and lock overwriting the board after game over.
 - `demos/tetris.py`: Fixed negative-y pieces being accepted and drawn over the top border.
 - `demos/tetris.py`: Fixed game-over text padding wiping the board row.
+
+
 
 ## [0.5.1] - 2026-11-22
 ### Fixed
