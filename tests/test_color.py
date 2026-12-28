@@ -1,5 +1,7 @@
 from typing import Any, cast
 
+import pytest
+
 from libascii import Color
 
 
@@ -75,3 +77,49 @@ def test_invalid_hex_raises() -> None:
             pass
         else:
             raise AssertionError(f"expected ValueError for {bad!r}")
+
+
+def test_shorthand_normalization_consistent() -> None:
+    shorthand = Color("#fff")
+    from_hex = Color.from_hex("#fff")
+    longhand = Color("#ffffff")
+    assert shorthand == from_hex == longhand
+    assert hash(shorthand) == hash(from_hex) == hash(longhand)
+    assert Color("#ABC").value == "#aabbcc"
+    assert Color.from_hex("#AbC").value == "#aabbcc"
+
+
+def test_from_hex_rejects_malformed() -> None:
+    bads = [
+        " #ff0000",
+        "#ff0000 ",
+        "# ff0000",
+        "#ff_000",
+        "#ff0000\n",
+        "#+ff000",
+        "#0xff00",
+        "#ff00000",
+        "#gg0000",
+        "ff0000",
+        "#ff00",
+        "#1234",
+        "#12345",
+        "",
+    ]
+    for bad in bads:
+        with pytest.raises(ValueError):
+            Color.from_hex(bad)
+    with pytest.raises(ValueError, match="#RGB or #RRGGBB"):
+        Color.from_hex(bads[0])
+
+
+def test_color_is_immutable() -> None:
+    c = Color("red")
+    original_hash = hash(c)
+    with pytest.raises(AttributeError):
+        setattr(c, "value", "blue")
+    assert hash(c) == original_hash
+    assert Color("#fff").value == "#ffffff"
+    assert Color("some-named-color").value == "some-named-color"
+    assert Color("").value is None
+    assert Color("") == Color(None)

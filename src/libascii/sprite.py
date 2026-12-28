@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from typing import TypeVar
+import math
+import os
 
 from .color import Color
-from .grid import Grid
-
-
-T = TypeVar("T")
+from .grid import Grid, validate_glyph
 
 
 def _mirror[T](
@@ -26,7 +24,7 @@ def _mirror[T](
 
 class Sprite:
     __slots__ = (
-        "frames",
+        "_frames",
         "_colors",
         "_fps",
         "loop",
@@ -41,6 +39,10 @@ class Sprite:
         "_cached_flip_h",
         "_cached_flip_v",
         "_cached_frame_index",
+        "_cached_colors",
+        "_cached_colors_flip_h",
+        "_cached_colors_flip_v",
+        "_cached_colors_frame_index",
     )
 
     def __init__(
@@ -66,6 +68,8 @@ class Sprite:
                 if len(row) != width:
                     msg = "all frames must have the same dimensions"
                     raise ValueError(msg)
+                for cell in row:
+                    validate_glyph(cell, "sprite cell")
         if colors is not None:
             if len(colors) != len(frames):
                 msg = "colors must match frames"
@@ -78,9 +82,18 @@ class Sprite:
                     if len(color_row) != len(char_row):
                         msg = "colors must match frames"
                         raise ValueError(msg)
-
-        self.frames = frames
-        self._colors = colors
+                    for color in color_row:
+                        if color is not None and not isinstance(color, Color):
+                            msg = "colors must be Color or None"
+                            raise ValueError(msg)
+        self._frames = [[list(row) for row in frame] for frame in frames]
+        self._colors = (
+            None
+            if colors is None
+            else [[list(row) for row in frame] for frame in colors]
+        )
+        self._fps = 0
+        self._frame_duration = 0.0
         self.fps = fps
         self.loop = loop
         self.flip_h = False
@@ -89,10 +102,24 @@ class Sprite:
         self._elapsed = 0.0
         self._playing = False
         self._finished = False
-        self._cached_chars = None
+        self._cached_chars: list[list[str]] | None = None
         self._cached_flip_h = self.flip_h
         self._cached_flip_v = self.flip_v
         self._cached_frame_index = self._frame_index
+        self._cached_colors: list[list[Color | None]] | None = None
+        self._cached_colors_flip_h = self.flip_h
+        self._cached_colors_flip_v = self.flip_v
+        self._cached_colors_frame_index = self._frame_index
+
+    @property
+    def frames(self) -> list[list[list[str]]]:
+        return [[list(row) for row in frame] for frame in self._frames]
+
+    @property
+    def colors(self) -> list[list[list[Color | None]]] | None:
+        if self._colors is None:
+            return None
+        return [[list(row) for row in frame] for frame in self._colors]
 
     @property
     def current_frame(self) -> int:
@@ -112,8 +139,8 @@ class Sprite:
 
     @fps.setter
     def fps(self, value: int) -> None:
-        if value <= 0:
-            msg = "fps must be positive"
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            msg = "fps must be a positive integer"
             raise ValueError(msg)
         self._fps = value
         self._frame_duration = 1.0 / value
@@ -135,22 +162,31 @@ class Sprite:
         self._finished = False
 
     def update(self, dt: float) -> None:
+        if (
+            not isinstance(dt, (int, float))
+            or isinstance(dt, bool)
+            or not math.isfinite(dt)
+        ):
+            msg = "dt must be a finite number"
+            raise ValueError(msg)
         if not self._playing:
             return
-        if dt < 0:
-            dt = 0.0
-        self._elapsed += dt
+        if dt <= 0:
+            return
+        self._elapsed += float(dt)
         frame_duration = self._frame_duration
-        frames_advanced = int(self._elapsed / frame_duration)
+        frames_advanced = int(self._elapsed / frame_duration + 1e-9)
         if frames_advanced <= 0:
             return
         self._elapsed -= frames_advanced * frame_duration
+        if self._elapsed < 0:
+            self._elapsed = 0.0
         self._frame_index += frames_advanced
-        if self._frame_index >= len(self.frames):
+        if self._frame_index >= len(self._frames):
             if self.loop:
-                self._frame_index %= len(self.frames)
+                self._frame_index %= len(self._frames)
             else:
-                self._frame_index = len(self.frames) - 1
+                self._frame_index = len(self._frames) - 1
                 self._playing = False
                 self._finished = True
 
@@ -163,19 +199,36 @@ class Sprite:
         ):
             return self._cached_chars
         self._cached_chars = _mirror(
-            self.frames[self._frame_index], self.flip_h, self.flip_v
+            self._frames[self._frame_index],
+            self.flip_h,
+            self.flip_v,
         )
         self._cached_flip_h = self.flip_h
         self._cached_flip_v = self.flip_v
         self._cached_frame_index = self._frame_index
         return self._cached_chars
 
-    def _current_colors(self) -> list[list[Color | None]] | None:
+    def _current_colors(
+        self,
+    ) -> list[list[Color | None]] | None:
         if self._colors is None:
             return None
-        return _mirror(
-            self._colors[self._frame_index], self.flip_h, self.flip_v
+        if (
+            self._cached_colors is not None
+            and self.flip_h == self._cached_colors_flip_h
+            and self.flip_v == self._cached_colors_flip_v
+            and self._frame_index == self._cached_colors_frame_index
+        ):
+            return self._cached_colors
+        self._cached_colors = _mirror(
+            self._colors[self._frame_index],
+            self.flip_h,
+            self.flip_v,
         )
+        self._cached_colors_flip_h = self.flip_h
+        self._cached_colors_flip_v = self.flip_v
+        self._cached_colors_frame_index = self._frame_index
+        return self._cached_colors
 
     def draw(self, grid: Grid, x: int, y: int) -> None:
         chars = self._current_chars()
@@ -185,8 +238,8 @@ class Sprite:
     @staticmethod
     def from_xpm_string(
         data: str,
-        fps: int = 10,
-        loop: bool = True,
+        fps: int | None = None,
+        loop: bool | None = None,
     ) -> Sprite:
         lines = [line.rstrip("\r") for line in data.split("\n")]
         index = 0
@@ -195,7 +248,6 @@ class Sprite:
             height,
             num_colors,
             num_frames,
-            cpp,
             index,
         ) = _parse_xpm_header(lines, index)
         color_map, index = _parse_xpm_color_map(lines, index, num_colors)
@@ -204,57 +256,69 @@ class Sprite:
         frame_colors: list[list[list[Color | None]]] = []
         for _ in range(num_frames):
             grid_chars, grid_colors, index = _parse_xpm_frame(
-                lines, index, width, height, cpp, color_map
+                lines, index, width, height, color_map
             )
             frames.append(grid_chars)
             frame_colors.append(grid_colors)
             index = _skip_blank_lines(lines, index)
-        return Sprite(frames, fps=fps, loop=loop, colors=frame_colors)
+        meta_fps, meta_loop, index = _parse_xpm_metadata(lines, index)
+        resolved_fps = (
+            fps
+            if fps is not None
+            else (meta_fps if meta_fps is not None else 10)
+        )
+        resolved_loop = (
+            loop
+            if loop is not None
+            else (meta_loop if meta_loop is not None else True)
+        )
+        return Sprite(
+            frames,
+            fps=resolved_fps,
+            loop=resolved_loop,
+            colors=frame_colors,
+        )
 
     @staticmethod
     def from_xpm_file(
-        path: str,
-        fps: int = 10,
-        loop: bool = True,
+        path: str | os.PathLike[str],
+        fps: int | None = None,
+        loop: bool | None = None,
     ) -> Sprite:
-        with open(path) as handle:
+        with open(path, encoding="utf-8") as handle:
             data = handle.read()
         return Sprite.from_xpm_string(data, fps=fps, loop=loop)
 
     def to_xpm_string(self) -> str:
-        if not self.frames:
+        if not self._frames:
             msg = "sprite has no frames"
             raise ValueError(msg)
-        height = len(self.frames[0])
-        width = len(self.frames[0][0]) if height > 0 else 0
-        num_frames = len(self.frames)
-        cpp = 1
-        for frame in self.frames:
+        height = len(self._frames[0])
+        width = len(self._frames[0][0]) if height > 0 else 0
+        num_frames = len(self._frames)
+        for frame in self._frames:
             for row in frame:
                 for cell in row:
-                    if cell == "":
-                        msg = "xpm cells must be non-empty strings"
-                        raise ValueError(msg)
-                    cpp = max(cpp, len(cell))
+                    validate_glyph(cell, "sprite cell")
         color_map = _build_xpm_color_map(self)
         num_colors = len(color_map)
-
         lines: list[str] = []
-        _append_xpm_header(lines, width, height, num_colors, num_frames, cpp)
+        _append_xpm_header(lines, width, height, num_colors, num_frames, 1)
         _append_xpm_colors(lines, color_map)
-        _append_xpm_frames(lines, self.frames, num_frames)
+        _append_xpm_frames(lines, self._frames, num_frames)
+        lines.append(f"; fps={self._fps} loop={str(self.loop).lower()}")
         return "\n".join(lines)
 
 
 def _skip_blank_lines(lines: list[str], index: int) -> int:
-    while index < len(lines) and lines[index].strip() == "":
+    while index < len(lines) and lines[index] == "":
         index += 1
     return index
 
 
 def _parse_xpm_header(
     lines: list[str], index: int
-) -> tuple[int, int, int, int, int, int]:
+) -> tuple[int, int, int, int, int]:
     index = _skip_blank_lines(lines, index)
     if index >= len(lines):
         msg = "xpm header is missing"
@@ -268,15 +332,31 @@ def _parse_xpm_header(
         width = int(header[0])
         height = int(header[1])
         num_colors = int(header[2])
-        num_frames = int(header[3])
-        cpp = int(header[4]) if len(header) > 4 else 1
+        if len(header) == 4:
+            num_frames = 1
+            cpp = int(header[3])
+        else:
+            num_frames = int(header[3])
+            cpp = int(header[4])
     except ValueError:
         msg = "xpm header fields must be integers"
         raise ValueError(msg) from None
-    if cpp <= 0:
-        msg = "xpm chars-per-pixel must be positive"
+    if width <= 0 or height <= 0:
+        msg = "xpm width and height must be positive"
         raise ValueError(msg)
-    return width, height, num_colors, num_frames, cpp, index
+    if num_colors < 0:
+        msg = "xpm color count must be non-negative"
+        raise ValueError(msg)
+    if num_frames <= 0:
+        msg = "xpm frame count must be positive"
+        raise ValueError(msg)
+    if cpp != 1:
+        msg = (
+            "xpm chars-per-pixel must be 1; multi-character cells "
+            "are not supported"
+        )
+        raise ValueError(msg)
+    return width, height, num_colors, num_frames, index
 
 
 def _parse_xpm_color_map(
@@ -288,14 +368,22 @@ def _parse_xpm_color_map(
         if index >= len(lines):
             msg = "xpm color section is truncated"
             raise ValueError(msg)
-        parts = lines[index].split(maxsplit=1)
+        line = lines[index]
         index += 1
-        if not parts:
+        if line == "":
             msg = "xpm color line is empty"
             raise ValueError(msg)
-        char_key = parts[0]
-        color_val = parts[1].strip() if len(parts) > 1 else "None"
-        color_map[char_key] = None if color_val == "None" else Color(color_val)
+        char_key = line[0]
+        color_text = line[1:].strip()
+        if color_text == "":
+            msg = "xpm color line is missing a color"
+            raise ValueError(msg)
+        if char_key in color_map:
+            msg = f"duplicate xpm color key: {char_key!r}"
+            raise ValueError(msg)
+        color_map[char_key] = (
+            None if color_text == "None" else Color(color_text)
+        )
     return color_map, index
 
 
@@ -304,29 +392,26 @@ def _parse_xpm_frame(
     index: int,
     width: int,
     height: int,
-    cpp: int,
     color_map: dict[str, Color | None],
 ) -> tuple[list[list[str]], list[list[Color | None]], int]:
     grid_chars: list[list[str]] = []
     grid_colors: list[list[Color | None]] = []
-    expected = width * cpp
     for _ in range(height):
         if index >= len(lines):
             msg = "xpm frame rows are truncated"
             raise ValueError(msg)
         line = lines[index]
         index += 1
-        if len(line) != expected:
+        if len(line) != width:
             msg = (
-                f"xpm row length mismatch: expected {expected} "
+                f"xpm row length mismatch: expected {width} "
                 f"chars, got {len(line)}"
             )
             raise ValueError(msg)
         row_chars: list[str] = []
         row_colors: list[Color | None] = []
         for cell_x in range(width):
-            start = cell_x * cpp
-            cell_str = line[start : start + cpp]
+            cell_str = line[cell_x]
             if cell_str not in color_map:
                 msg = f"xpm cell is not in the color map: {cell_str!r}"
                 raise ValueError(msg)
@@ -337,9 +422,43 @@ def _parse_xpm_frame(
     return grid_chars, grid_colors, index
 
 
-def _build_xpm_color_map(sprite: Sprite) -> dict[str, Color | None]:
+def _parse_xpm_metadata(
+    lines: list[str], index: int
+) -> tuple[int | None, bool | None, int]:
+    index = _skip_blank_lines(lines, index)
+    fps: int | None = None
+    loop: bool | None = None
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if line.startswith("; "):
+            for part in line[2:].split():
+                if part.startswith("fps="):
+                    try:
+                        fps = int(part[4:])
+                    except ValueError:
+                        msg = "invalid xpm fps metadata"
+                        raise ValueError(msg) from None
+                elif part.startswith("loop="):
+                    value = part[5:].lower()
+                    if value == "true":
+                        loop = True
+                    elif value == "false":
+                        loop = False
+                    else:
+                        msg = "invalid xpm loop metadata"
+                        raise ValueError(msg)
+            continue
+        msg = "unexpected trailing xpm data"
+        raise ValueError(msg)
+    return fps, loop, index
+
+
+def _build_xpm_color_map(
+    sprite: Sprite,
+) -> dict[str, Color | None]:
     color_map: dict[str, Color | None] = {}
-    for frame_idx, frame in enumerate(sprite.frames):
+    for frame_idx, frame in enumerate(sprite._frames):
         frame_colors = (
             sprite._colors[frame_idx] if sprite._colors is not None else None
         )

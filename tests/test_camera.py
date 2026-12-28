@@ -1,3 +1,5 @@
+import pytest
+
 from libascii import Camera
 
 
@@ -80,3 +82,65 @@ def test_camera_set_offset_only_y() -> None:
     cam = Camera(10, 8, 100, 60)
     cam.set_offset(0, 20)
     assert cam.offset == (0, 20)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (0, 5, 10, 10),
+        (5, 0, 10, 10),
+        (5, 5, 0, 10),
+        (5, 5, 10, 0),
+        (-1, 5, 10, 10),
+        (True, 5, 10, 10),
+        (5.0, 5, 10, 10),
+    ],
+)
+def test_camera_rejects_invalid_dimensions(
+    args: tuple[int, int, int, int],
+) -> None:
+    with pytest.raises(ValueError):
+        Camera(*args)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "viewport_width",
+        "viewport_height",
+        "world_width",
+        "world_height",
+    ],
+)
+def test_camera_dimensions_read_only(name: str) -> None:
+    cam = Camera(5, 5, 10, 10)
+    with pytest.raises(AttributeError):
+        setattr(cam, name, 20)
+
+
+def test_camera_visible_rect_after_offsets() -> None:
+    cam = Camera(10, 8, 100, 60)
+    cam.set_offset(200, 200)
+    assert cam.visible_rect == (90, 52, 10, 8)
+
+
+def test_camera_visible_rect_world_smaller_than_viewport() -> None:
+    cam = Camera(100, 50, 10, 10)
+    cam.set_offset(5, 5)
+    assert cam.visible_rect == (0, 0, 10, 10)
+
+
+def test_camera_follow_is_clamped() -> None:
+    cam = Camera(10, 8, 100, 60)
+    cam.follow(-100, -100)
+    assert cam.offset == (0, 0)
+    cam.follow(1000, 1000)
+    assert cam.offset == (90, 52)
+
+
+def test_camera_offsets_are_integers() -> None:
+    cam = Camera(10, 8, 100, 60)
+    cam.follow(5, 4)
+    assert all(isinstance(value, int) for value in cam.offset)
+    cam.set_offset(40, 20)
+    assert all(isinstance(value, int) for value in cam.offset)

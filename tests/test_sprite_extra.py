@@ -2,6 +2,8 @@ from pathlib import Path
 
 from typing import Any, cast
 
+import pytest
+
 from libascii import Color, Sprite
 
 
@@ -138,7 +140,7 @@ def test_sprite_from_xpm_string_basic() -> None:
 
 
 def test_sprite_from_xpm_string_multiple_frames() -> None:
-    data = """2 1 2 2
+    data = """2 1 2 2 1
 
 . white
 # black
@@ -162,8 +164,8 @@ XX white
 
 XX
 """
-    sprite = Sprite.from_xpm_string(data, fps=10)
-    assert sprite.frames[0][0][0] == "XX"
+    with pytest.raises(ValueError):
+        Sprite.from_xpm_string(data, fps=10)
 
 
 def test_sprite_to_xpm_string_basic() -> None:
@@ -264,3 +266,215 @@ def test_sprite_update_zero_dt_noop() -> None:
     sprite.play()
     sprite.update(0.0)
     assert sprite.current_frame == 0
+
+
+def test_sprite_from_xpm_string_standard_4_field_header() -> None:
+    data = """2 2 1 1
+
+. white
+
+..
+..
+"""
+    sprite = Sprite.from_xpm_string(data, fps=10)
+    assert len(sprite.frames) == 1
+    assert sprite.frames == [[[".", "."], [".", "."]]]
+
+
+def test_sprite_xpm_whitespace_cells_roundtrip() -> None:
+    all_whitespace = [[[" ", " "], [" ", " "]]]
+    mixed = [[[" ", "a"]]]
+    for frames in (all_whitespace, mixed):
+        sprite = Sprite(frames, fps=10)
+        data = sprite.to_xpm_string()
+        sprite2 = Sprite.from_xpm_string(data)
+        assert sprite2.frames == sprite.frames
+        assert sprite2.frames[0][0][0] == " "
+        assert sprite.colors is None
+        expected_colors = [
+            [[None for _ in row] for row in frame] for frame in frames
+        ]
+        assert sprite2.colors == expected_colors
+
+
+def test_sprite_xpm_metadata_roundtrip() -> None:
+    sprite = Sprite([[["a"]], [["b"]]], fps=7, loop=False)
+    data = sprite.to_xpm_string()
+    sprite2 = Sprite.from_xpm_string(data)
+    assert sprite2.fps == 7
+    assert sprite2.loop is False
+    override = Sprite.from_xpm_string(data, fps=20, loop=True)
+    assert override.fps == 20
+    assert override.loop is True
+
+
+def test_sprite_xpm_duplicate_key_and_missing_color_rejected() -> None:
+    duplicate_key = """1 1 2 1 1
+
+. white
+. black
+
+.
+"""
+    with pytest.raises(ValueError):
+        Sprite.from_xpm_string(duplicate_key, fps=10)
+
+    missing_color = """1 1 1 1 1
+
+x
+
+x
+"""
+    with pytest.raises(ValueError):
+        Sprite.from_xpm_string(missing_color, fps=10)
+
+    trailing_data = """1 1 1 1 1
+
+. white
+
+.
+trailing
+"""
+    with pytest.raises(ValueError):
+        Sprite.from_xpm_string(trailing_data, fps=10)
+
+    unknown_cell = """1 1 1 1 1
+
+. white
+
+a
+"""
+    with pytest.raises(ValueError):
+        Sprite.from_xpm_string(unknown_cell, fps=10)
+
+    row_mismatch = """2 1 1 1 1
+
+. white
+
+.
+"""
+    with pytest.raises(ValueError):
+        Sprite.from_xpm_string(row_mismatch, fps=10)
+
+
+def test_sprite_xpm_conflicting_colors_rejected() -> None:
+    sprite = Sprite(
+        [[["a"]], [["a"]]],
+        fps=10,
+        colors=[[[Color("red")]], [[Color("blue")]]],
+    )
+    with pytest.raises(ValueError):
+        sprite.to_xpm_string()
+
+
+def test_sprite_from_xpm_file_accepts_path(tmp_path: Path) -> None:
+    content = """2 2 1 1
+
+. café
+
+..
+..
+"""
+    xpm_file = tmp_path / "utf8.xpm"
+    xpm_file.write_text(content, encoding="utf-8")
+    sprite = Sprite.from_xpm_file(xpm_file, fps=10)
+    assert sprite.frames == [[[".", "."], [".", "."]]]
+    colors = sprite.colors
+    assert colors is not None
+    assert colors[0][0][0] == Color("café")
+
+
+def test_sprite_frames_and_colors_are_copies() -> None:
+    sprite = Sprite(
+        [[["a", "b"]]],
+        fps=10,
+        colors=[[[Color("red"), Color("blue")]]],
+    )
+    frames = sprite.frames
+    frames[0][0][0] = "Z"
+    assert sprite.frames[0][0][0] == "a"
+
+    colors = sprite.colors
+    assert colors is not None
+    colors[0][0][0] = None
+    original_colors = sprite.colors
+    assert original_colors is not None
+    assert original_colors[0][0][0] == Color("red")
+
+    plain = Sprite([[["a"]]], fps=10)
+    assert plain.colors is None
+
+
+def test_sprite_validation_glyphs_colors() -> None:
+    for cell in ("", "ab", "\n", "\x00"):
+        with pytest.raises(ValueError):
+            Sprite([[[cell]]], fps=10)
+
+    with pytest.raises(ValueError):
+        Sprite(
+            [[["a"]]],
+            fps=10,
+            colors=cast(Any, [[["red"]]]),
+        )
+
+    for bad_fps in (True, 1.5, float("nan"), 0, -1):
+        with pytest.raises(ValueError):
+            Sprite([[["a"]]], fps=cast(Any, bad_fps))
+
+    sprite = Sprite([[["a"]]], fps=10)
+    for bad_dt in (float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            sprite.update(bad_dt)
+
+    for bad_fps in (True, 1.5, 0, -1):
+        with pytest.raises(ValueError):
+            sprite.fps = cast(Any, bad_fps)
+
+
+def test_sprite_epsilon_frame_advance() -> None:
+    sprite = Sprite([[["a"]], [["b"]], [["c"]], [["d"]]], fps=10)
+    sprite.play()
+    sprite.update(0.3)
+    assert sprite.current_frame == 3
+    sprite.update(0.1)
+    assert sprite.current_frame == 0
+
+
+def test_sprite_color_mirror_cache_matches_content() -> None:
+    from libascii import Grid
+
+    red = Color("red")
+    green = Color("green")
+    blue = Color("blue")
+    yellow = Color("yellow")
+    frames = [[["a", "b"]], [["c", "d"]]]
+    colors: list[list[list[Color | None]]] = [
+        [[red, green]],
+        [[blue, yellow]],
+    ]
+    sprite = Sprite(frames, fps=10, colors=colors)
+    sprite.flip_h = True
+    grid = Grid(2, 1)
+    sprite.draw(grid, 0, 0)
+    assert grid.get(0, 0) == ("b", green)
+    assert grid.get(1, 0) == ("a", red)
+
+    sprite.play()
+    sprite.update(0.1)
+    assert sprite.current_frame == 1
+    sprite.draw(grid, 0, 0)
+    assert grid.get(0, 0) == ("d", yellow)
+    assert grid.get(1, 0) == ("c", blue)
+    assert sprite._current_colors() == [[yellow, blue]]
+
+    sprite.flip_h = False
+    assert sprite._current_colors() == [[blue, yellow]]
+    sprite.draw(grid, 0, 0)
+    assert grid.get(0, 0) == ("c", blue)
+    assert grid.get(1, 0) == ("d", yellow)
+
+    sprite.flip_h = True
+    assert sprite._current_colors() == [[yellow, blue]]
+    sprite.draw(grid, 0, 0)
+    assert grid.get(0, 0) == ("d", yellow)
+    assert grid.get(1, 0) == ("c", blue)

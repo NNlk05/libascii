@@ -1,6 +1,5 @@
-from typing import override
-
 from math import ceil, floor, sqrt
+from typing import override
 
 from ..color import Color
 from ..grid import Grid
@@ -11,105 +10,95 @@ _ELLIPSE_EPSILON = 1e-9
 
 
 class Ellipse(StyledShape):
-    @override
-    def draw(self, grid: Grid, x: int = 0, y: int = 0) -> None:
+    _ellipse_cache_key: tuple[int, int] | None = None
+    _ellipse_intervals: list[tuple[int, int]] = []
+
+    def _get_intervals(self) -> list[tuple[int, int]]:
         width = self.width
         height = self.height
-        ox, oy = x, y
-
         key = (width, height)
-        if getattr(self, "_ellipse_cache_key", None) != key:
+        if self._ellipse_cache_key != key:
             cx = (width - 1) / 2
             cy = (height - 1) / 2
             rx = max((width - 1) / 2, _ELLIPSE_EPSILON)
             ry = max((height - 1) / 2, _ELLIPSE_EPSILON)
-            rx2 = rx * rx
-            ry2 = ry * ry
-
-            intervals: list[tuple[int, int] | None] = []
+            intervals: list[tuple[int, int]] = []
             for y in range(height):
                 dy = (y - cy) / ry
                 dy2 = dy * dy
-                if dy2 > 1:
-                    intervals.append(None)
+                if dy2 > 1.0 + _ELLIPSE_EPSILON:
+                    lo = floor(cx)
+                    hi = ceil(cx)
+                    intervals.append((lo, hi))
                     continue
-                dx_max = rx * sqrt(1.0 - dy2)
-                x_left = ceil(cx - dx_max)
-                x_right = floor(cx + dx_max)
+                dx_max = rx * sqrt(max(0.0, 1.0 - dy2))
+                raw_left = cx - dx_max
+                raw_right = cx + dx_max
+                x_left = ceil(raw_left - _ELLIPSE_EPSILON)
+                x_right = floor(raw_right + _ELLIPSE_EPSILON)
+                if x_left > x_right:
+                    x_left = floor(cx)
+                    x_right = ceil(cx)
                 if x_left < 0:
                     x_left = 0
                 if x_right >= width:
                     x_right = width - 1
-                if x_left > x_right:
-                    snap = int(cx + 0.5)
-                    if snap < 0:
-                        snap = 0
-                    elif snap >= width:
-                        snap = width - 1
-                    intervals.append((snap, snap))
-                else:
-                    intervals.append((x_left, x_right))
+                intervals.append((x_left, x_right))
             self._ellipse_cache_key = key
             self._ellipse_intervals = intervals
-        intervals = self._ellipse_intervals
+        return self._ellipse_intervals
 
-        fill = self.fill
-        fill_color = self.fill_color
-        border_color = self.border_color
-        border_top = self.border_top
-        border_bottom = self.border_bottom
-        border_left = self.border_left
-        border_right = self.border_right
-        border = self.border
+    @override
+    def draw(self, grid: Grid, x: int = 0, y: int = 0) -> None:
+        width = self.width
+        height = self.height
+        if (
+            x + width <= 0
+            or x >= grid.width
+            or y + height <= 0
+            or y >= grid.height
+        ):
+            return
+        intervals = self._get_intervals()
         last_y = height - 1
-
+        y_start = max(0, -y)
+        y_end = min(height, grid.height - y)
         cells: list[tuple[int, int, str, Color | None]] = []
-
-        for y in range(height):
-            interval = intervals[y]
-            if interval is None:
-                continue
+        for local_y in range(y_start, y_end):
+            interval = intervals[local_y]
             x_left, x_right = interval
-
-            prev = intervals[y - 1] if y > 0 else None
-            nxt = intervals[y + 1] if y < last_y else None
-
-            for x in range(x_left, x_right + 1):
-                if x == x_left or x == x_right:
-                    on_border = True
-                top_outside = y == 0 or (
-                    prev is not None and (x < prev[0] or x > prev[1])
+            prev = intervals[local_y - 1] if local_y > 0 else None
+            nxt = intervals[local_y + 1] if local_y < last_y else None
+            visible_left = max(x_left, -x)
+            visible_right = min(x_right, grid.width - 1 - x)
+            if visible_left > visible_right:
+                continue
+            for local_x in range(visible_left, visible_right + 1):
+                top_outside = local_y == 0 or (
+                    prev is not None
+                    and (local_x < prev[0] or local_x > prev[1])
                 )
-                bottom_outside = y == last_y or (
-                    nxt is not None and (x < nxt[0] or x > nxt[1])
+                bottom_outside = local_y == last_y or (
+                    nxt is not None and (local_x < nxt[0] or local_x > nxt[1])
                 )
                 on_border = (
-                    x == x_left
-                    or x == x_right
+                    local_x == x_left
+                    or local_x == x_right
                     or top_outside
                     or bottom_outside
                 )
-
+                resolved = None
                 if on_border:
-                    if y == 0 and border_top:
-                        ch = border_top
-                    elif y == last_y and border_bottom:
-                        ch = border_bottom
-                    elif x == x_left and border_left:
-                        ch = border_left
-                    elif x == x_right and border_right:
-                        ch = border_right
-                    else:
-                        ch = border
-                    c = border_color
+                    resolved = self._resolve_border(
+                        local_x, local_y, x_left, x_right
+                    )
+                    if resolved is None:
+                        resolved = self._resolve_fill()
                 else:
-                    ch = fill
-                    c = fill_color
-                gx = x + ox
-                gy = y + oy
-                if not grid.in_bounds(gx, gy):
+                    resolved = self._resolve_fill()
+                if resolved is None:
                     continue
-                cells.append((gx, gy, ch, c))
-
+                char, color = resolved
+                cells.append((local_x + x, local_y + y, char, color))
         if cells:
             grid.set_many_unchecked(cells)

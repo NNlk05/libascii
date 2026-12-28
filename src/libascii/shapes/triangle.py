@@ -1,3 +1,4 @@
+from math import ceil, floor
 from typing import override
 
 from ..color import Color
@@ -8,61 +9,70 @@ from .shape import StyledShape
 class Triangle(StyledShape):
     @override
     def draw(self, grid: Grid, x: int = 0, y: int = 0) -> None:
-        ox, oy = x, y
-
-        top = (self.width // 2, 0)
-        bottom_left = (0, self.height - 1)
-        bottom_right = (self.width - 1, self.height - 1)
-
-        def edge_x(
-            a: tuple[int, int],
-            b: tuple[int, int],
-            y: int,
-        ) -> float | None:
-            (x0, y0), (x1, y1) = a, b
-            if y0 == y1 or y < min(y0, y1) or y > max(y0, y1):
-                return None
-            return x0 + (x1 - x0) * (y - y0) / (y1 - y0)
-
+        width = self.width
+        height = self.height
+        if (
+            x + width <= 0
+            or x >= grid.width
+            or y + height <= 0
+            or y >= grid.height
+        ):
+            return
+        last_y = height - 1
+        top_x = (width - 1) / 2
+        top = (top_x, 0)
+        bottom_left = (0.0, float(last_y))
+        bottom_right = (float(width - 1), float(last_y))
         edges = (
             (top, bottom_left),
             (top, bottom_right),
             (bottom_left, bottom_right),
         )
 
-        fill = self.fill
-        fill_color = self.fill_color
-        border_color = self.border_color
-
-        cells: list[tuple[int, int, str, Color | None]] = []
-
-        for y in range(self.height):
-            xs = []
-            for a, b in edges:
-                ex = edge_x(a, b, y)
-                if ex is not None:
+        def row_interval(row_y: int) -> tuple[int, int] | None:
+            xs: list[float] = []
+            for (ex0, ey0), (ex1, ey1) in edges:
+                if ey0 == ey1:
+                    if row_y == ey0:
+                        xs.append(ex0)
+                        xs.append(ex1)
+                elif min(ey0, ey1) <= row_y <= max(ey0, ey1):
+                    ex = ex0 + (ex1 - ex0) * ((row_y - ey0) / (ey1 - ey0))
                     xs.append(ex)
-            if len(xs) < 2:
-                continue
-            left = int(round(min(xs)))
-            right = int(round(max(xs)))
-            for x in range(left, right + 1):
-                gx = x + ox
-                gy = y + oy
-                if not grid.in_bounds(gx, gy):
-                    continue
-                on_border = (
-                    gx == left + ox
-                    or gx == right + ox
-                    or gy == self.height - 1 + oy
-                )
-                if on_border:
-                    ch = self._border_char(x, y, left, right)
-                    c = border_color
-                else:
-                    ch = fill
-                    c = fill_color
-                cells.append((gx, gy, ch, c))
+            if not xs:
+                return None
+            min_x = min(xs)
+            max_x = max(xs)
+            left = floor(min_x + 0.5 - 1e-9)
+            right = ceil(max_x - 0.5 + 1e-9)
+            return (left, right)
 
+        y_start = max(0, -y)
+        y_end = min(height, grid.height - y)
+        cells: list[tuple[int, int, str, Color | None]] = []
+        for local_y in range(y_start, y_end):
+            interval = row_interval(local_y)
+            if interval is None:
+                continue
+            left, right = interval
+            visible_left = max(left, -x)
+            visible_right = min(right, grid.width - 1 - x)
+            if visible_left > visible_right:
+                continue
+            for local_x in range(visible_left, visible_right + 1):
+                on_border = (
+                    local_x == left or local_x == right or local_y == last_y
+                )
+                resolved = None
+                if on_border:
+                    resolved = self._resolve_border(
+                        local_x, local_y, left, right
+                    )
+                else:
+                    resolved = self._resolve_fill()
+                if resolved is None:
+                    continue
+                char, color = resolved
+                cells.append((local_x + x, local_y + y, char, color))
         if cells:
             grid.set_many_unchecked(cells)

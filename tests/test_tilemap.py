@@ -1,3 +1,7 @@
+from typing import Any, cast
+
+import pytest
+
 from libascii import Color, Grid, Tilemap
 
 
@@ -61,15 +65,49 @@ def test_tilemap_tile_grid_and_tileset_copied() -> None:
     assert 3 not in tm.tileset
 
 
-def test_tilemap_unhashable_tile_id_skipped() -> None:
-    tile_grid: list[list[int]] = [[1]]
-    tm = Tilemap(tile_grid, {})
-    tm._tile_grid[0][0] = []  # type: ignore
-    grid = Grid(1, 1)
-    grid.set(0, 0, "#", Color("red"))
+def test_tilemap_unhashable_tile_id_rejected() -> None:
+    with pytest.raises(TypeError):
+        Tilemap(cast(Any, [[[]]]), {})
+
+
+def test_tilemap_tileset_validation() -> None:
+    with pytest.raises(ValueError):
+        Tilemap([[1]], cast(Any, {1: ("a",)}))
+    with pytest.raises(ValueError):
+        Tilemap([[1]], cast(Any, {1: ("", None)}))
+    with pytest.raises(ValueError):
+        Tilemap([[1]], cast(Any, {1: ("ab", None)}))
+    with pytest.raises(ValueError):
+        Tilemap([[1]], cast(Any, {1: ("\n", None)}))
+    with pytest.raises(ValueError):
+        Tilemap([[1]], cast(Any, {1: ("#", "red")}))
+
+    tm = Tilemap([[1]], {1: ("#", Color("red"))})
+    assert tm.tileset[1] == ("#", Color("red"))
+
+
+def test_tilemap_static_draw_stays_clean() -> None:
+    grid = Grid(5, 5)
+    tm = _make_tilemap()
+    tm.draw(grid, 0, 0)
     grid.mark_clean()
     tm.draw(grid, 0, 0)
-    assert grid.get(0, 0) == ("#", Color("red"))
+    assert not grid.dirty
+    assert grid.dirty_color_rows == set()
+
+
+def test_tilemap_draw_clips_visible_range() -> None:
+    tile_grid = [[1] * 100 for _ in range(100)]
+    tileset: dict[int, tuple[str, Color | None]] = {1: ("#", Color("gray"))}
+    tm = Tilemap(tile_grid, tileset)
+    grid = Grid(2, 2)
+    tm.draw(grid, -5, -5)
+    assert grid.get(0, 0) == ("#", Color("gray"))
+    assert grid.get(1, 1) == ("#", Color("gray"))
+    grid.mark_clean()
+    tm.draw(grid, 5, 5)
+    assert not grid.dirty
+    tm.draw(grid, -1000, -1000)
     assert not grid.dirty
 
 

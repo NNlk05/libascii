@@ -37,14 +37,19 @@ class BindingMixin:
         if callback not in self._mouse_up_bindings:
             self._mouse_up_bindings.append(callback)
 
-    def on_frame(self, callback: Callable[[], None]) -> None:
+    def on_frame(
+        self, callback: Callable[[], None], *, first: bool = False
+    ) -> None:
         if callback not in self._frame_bindings:
-            self._frame_bindings.append(callback)
+            if first:
+                self._frame_bindings.insert(0, callback)
+            else:
+                self._frame_bindings.append(callback)
 
     def off_key_down(
         self, keybinding: str, callback: Callable[[str], None]
     ) -> None:
-        self._key_down_bindings = [
+        self._key_down_bindings[:] = [
             binding
             for binding in self._key_down_bindings
             if binding != (keybinding, callback)
@@ -53,7 +58,7 @@ class BindingMixin:
     def off_key_up(
         self, keybinding: str, callback: Callable[[str], None]
     ) -> None:
-        self._key_up_bindings = [
+        self._key_up_bindings[:] = [
             binding
             for binding in self._key_up_bindings
             if binding != (keybinding, callback)
@@ -62,7 +67,7 @@ class BindingMixin:
     def off_mouse_down(
         self, callback: Callable[[tuple[int, int]], None]
     ) -> None:
-        self._mouse_down_bindings = [
+        self._mouse_down_bindings[:] = [
             binding
             for binding in self._mouse_down_bindings
             if binding != callback
@@ -71,14 +76,14 @@ class BindingMixin:
     def off_mouse_up(
         self, callback: Callable[[tuple[int, int]], None]
     ) -> None:
-        self._mouse_up_bindings = [
+        self._mouse_up_bindings[:] = [
             binding
             for binding in self._mouse_up_bindings
             if binding != callback
         ]
 
     def off_frame(self, callback: Callable[[], None]) -> None:
-        self._frame_bindings = [
+        self._frame_bindings[:] = [
             binding for binding in self._frame_bindings if binding != callback
         ]
 
@@ -114,4 +119,11 @@ class Renderer(BindingMixin, ABC):
         pass
 
     def update(self) -> None:
+        return None
+
+    @property
+    def is_running(self) -> bool:
+        return bool(getattr(self, "_running", False))
+
+    def render_overlay(self, text: str) -> None:
         return None

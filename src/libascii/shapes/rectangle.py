@@ -10,61 +10,30 @@ class Rectangle(StyledShape):
     def draw(self, grid: Grid, x: int = 0, y: int = 0) -> None:
         width = self.width
         height = self.height
-
-        fill = self.fill
-        fill_color = self.fill_color
-        border_color = self.border_color
-        last_y = height - 1
+        gx0 = max(0, x)
+        gx1 = min(grid.width, x + width)
+        gy0 = max(0, y)
+        gy1 = min(grid.height, y + height)
+        if gx0 >= gx1 or gy0 >= gy1:
+            return
         last_x = width - 1
-
+        last_y = height - 1
         cells: list[tuple[int, int, str, Color | None]] = []
-
-        if fill:
-            for y_i in range(height):
-                for x_i in range(width):
-                    cell_x = x + x_i
-                    cell_y = y + y_i
-                    if grid.in_bounds(cell_x, cell_y):
-                        cells.append((cell_x, cell_y, fill, fill_color))
-
-        for x_i in range(width):
-            cell_x = x + x_i
-            cell_y = y
-            if grid.in_bounds(cell_x, cell_y):
-                top_char = self._border_char(x_i, 0, left=0, right=last_x)
-                if not top_char:
+        for cell_y in range(gy0, gy1):
+            y_i = cell_y - y
+            for cell_x in range(gx0, gx1):
+                x_i = cell_x - x
+                on_border = (
+                    x_i == 0 or x_i == last_x or y_i == 0 or y_i == last_y
+                )
+                resolved = None
+                if on_border:
+                    resolved = self._resolve_border(x_i, y_i, 0, last_x)
+                if resolved is None:
+                    resolved = self._resolve_fill()
+                if resolved is None:
                     continue
-                cells.append((cell_x, cell_y, top_char, border_color))
-
-        if height > 1:
-            for x_i in range(width):
-                cell_x = x + x_i
-                cell_y = y + last_y
-                if grid.in_bounds(cell_x, cell_y):
-                    bottom_char = self._border_char(
-                        x_i, last_y, left=0, right=last_x
-                    )
-                    if not bottom_char:
-                        continue
-                    cells.append((cell_x, cell_y, bottom_char, border_color))
-
-        if width > 1:
-            for y_i in range(1, last_y):
-                cell_x = x
-                cell_y = y + y_i
-                if grid.in_bounds(cell_x, cell_y):
-                    left_char = self._border_char(0, y_i, left=0, right=last_x)
-                    if not left_char:
-                        continue
-                    cells.append((cell_x, cell_y, left_char, border_color))
-                cell_x = x + last_x
-                if grid.in_bounds(cell_x, cell_y):
-                    right_char = self._border_char(
-                        last_x, y_i, left=0, right=last_x
-                    )
-                    if not right_char:
-                        continue
-                    cells.append((cell_x, cell_y, right_char, border_color))
-
+                char, color = resolved
+                cells.append((cell_x, cell_y, char, color))
         if cells:
             grid.set_many_unchecked(cells)

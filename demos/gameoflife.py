@@ -1,173 +1,204 @@
 from libascii import Camera, Color, Game, Grid, ParticleSystem, draw_text
-from libascii.chars import get_char
+from libascii.renderers import Renderer
 
-ALIVE = get_char("MAIN", "BLOCK")
+ALIVE = "█"
 DEAD = " "
-CURSOR_OUTLINE = get_char("MAIN", "CIRCLE_OUTLINE")
-CURSOR_FILLED = get_char("MAIN", "CIRCLE_FILLED")
+CURSOR_OUTLINE = "○"
+CURSOR_FILLED = "●"
 
 ALIVE_COLOR = Color("white")
-DEAD_COLOR = Color("black")
 CURSOR_COLOR = Color("white")
 BIRTH_COLOR = Color("green")
 DEATH_COLOR = Color("red")
+WHITE_COLOR = Color("white")
 
 LOGICAL_WIDTH = 40
 LOGICAL_HEIGHT = 30
 DISPLAY_WIDTH = 32
 DISPLAY_HEIGHT = 16
+VIEW_WIDTH = DISPLAY_WIDTH // 2
+VIEW_HEIGHT = DISPLAY_HEIGHT
 
 
-def main() -> None:
-    cx = LOGICAL_WIDTH // 2
-    cy = LOGICAL_HEIGHT // 2
-    paused = False
-    generation = 0
+def _sync_grid(target: Grid, source: Grid) -> None:
+    cells: list[tuple[int, int, str, Color | None]] = []
+    for y in range(target.height):
+        target_chars = target.row_chars(y)
+        target_colors = target.row_colors(y)
+        source_chars = source.row_chars(y)
+        source_colors = source.row_colors(y)
+        for x in range(target.width):
+            if (
+                target_chars[x] != source_chars[x]
+                or target_colors[x] != source_colors[x]
+            ):
+                cells.append((x, y, source_chars[x], source_colors[x]))
+    if cells:
+        target.set_many_unchecked(cells)
 
-    game = Game(
-        DISPLAY_WIDTH,
-        DISPLAY_HEIGHT,
-        "Conway's Game of Life",
-        fps=4,
-    )
-    grid = Grid(LOGICAL_WIDTH, LOGICAL_HEIGHT, DEAD)
-    camera = Camera(
-        DISPLAY_WIDTH, DISPLAY_HEIGHT, LOGICAL_WIDTH, LOGICAL_HEIGHT
-    )
-    particles = ParticleSystem()
 
-    def get_cell(x: int, y: int) -> str:
-        state, _ = grid.get(x, y)
+class GameOfLife:
+    def __init__(self, renderer: Renderer | None = None) -> None:
+        self.cx = LOGICAL_WIDTH // 2
+        self.cy = LOGICAL_HEIGHT // 2
+        self.paused = False
+        self.generation = 0
+        self.game = Game(
+            DISPLAY_WIDTH,
+            DISPLAY_HEIGHT,
+            "Conway's Game of Life",
+            fps=4,
+            renderer=renderer,
+        )
+        self.grid = Grid(LOGICAL_WIDTH, LOGICAL_HEIGHT, DEAD)
+        self.camera = Camera(
+            VIEW_WIDTH, VIEW_HEIGHT, LOGICAL_WIDTH, LOGICAL_HEIGHT
+        )
+        self.camera.follow(self.cx, self.cy)
+        self.particles = ParticleSystem()
+        self._buffer = Grid(DISPLAY_WIDTH, DISPLAY_HEIGHT)
+        self._bind_keys()
+
+    def _bind_keys(self) -> None:
+        self.game.on_key_down("Up", lambda _: self.move_cursor(0, -1))
+        self.game.on_key_down("Down", lambda _: self.move_cursor(0, 1))
+        self.game.on_key_down("Left", lambda _: self.move_cursor(-1, 0))
+        self.game.on_key_down("Right", lambda _: self.move_cursor(1, 0))
+        self.game.on_key_down("w", lambda _: self.move_cursor(0, -1))
+        self.game.on_key_down("s", lambda _: self.move_cursor(0, 1))
+        self.game.on_key_down("a", lambda _: self.move_cursor(-1, 0))
+        self.game.on_key_down("d", lambda _: self.move_cursor(1, 0))
+        self.game.on_key_down("space", lambda _: self.toggle_cell())
+        self.game.on_key_down("Return", lambda _: self.toggle_pause())
+
+    def get_cell(self, x: int, y: int) -> str:
+        state, _ = self.grid.get(x, y)
         return state
 
-    def set_cell(x: int, y: int, state: str) -> None:
-        grid.set(x, y, state)
+    def set_cell(self, x: int, y: int, state: str) -> None:
+        self.grid.set(x, y, state)
 
-    def move_cursor(dx: int, dy: int) -> None:
-        nonlocal cx, cy
-        cx = max(0, min(LOGICAL_WIDTH - 1, cx + dx))
-        cy = max(0, min(LOGICAL_HEIGHT - 1, cy + dy))
-        camera.follow(cx, cy)
+    def move_cursor(self, dx: int, dy: int) -> None:
+        self.cx = max(0, min(LOGICAL_WIDTH - 1, self.cx + dx))
+        self.cy = max(0, min(LOGICAL_HEIGHT - 1, self.cy + dy))
+        self.camera.follow(self.cx, self.cy)
 
-    def toggle_cell() -> None:
-        state = get_cell(cx, cy)
-        set_cell(cx, cy, DEAD if state == ALIVE else ALIVE)
+    def toggle_cell(self) -> None:
+        state = self.get_cell(self.cx, self.cy)
+        self.set_cell(self.cx, self.cy, DEAD if state == ALIVE else ALIVE)
 
-    def toggle_pause() -> None:
-        nonlocal paused
-        paused = not paused
+    def toggle_pause(self) -> None:
+        self.paused = not self.paused
 
-    def tick() -> None:
-        nonlocal generation
-        if paused:
+    def tick(self) -> None:
+        if self.paused:
             return
-        next_states: dict[tuple[int, int], str] = {}
-        for cell_x in range(LOGICAL_WIDTH):
-            for cell_y in range(LOGICAL_HEIGHT):
-                cell_state = get_cell(cell_x, cell_y)
-                neighbors_count = 0
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        if dx == 0 and dy == 0:
+        content = self.grid.content
+        changes: list[tuple[int, int, str]] = []
+        for y in range(LOGICAL_HEIGHT):
+            row = content[y]
+            for x in range(LOGICAL_WIDTH):
+                neighbors = 0
+                for ny in range(max(0, y - 1), min(LOGICAL_HEIGHT, y + 2)):
+                    neighbor_row = content[ny]
+                    for nx in range(max(0, x - 1), min(LOGICAL_WIDTH, x + 2)):
+                        if nx == x and ny == y:
                             continue
-                        nx, ny = cell_x + dx, cell_y + dy
-                        if not grid.in_bounds(nx, ny):
-                            continue
-                        if get_cell(nx, ny) == ALIVE:
-                            neighbors_count += 1
-                if cell_state == ALIVE:
-                    if neighbors_count not in (2, 3):
-                        next_states[(cell_x, cell_y)] = DEAD
-                elif neighbors_count == 3:
-                    next_states[(cell_x, cell_y)] = ALIVE
-        for (x, y), state in next_states.items():
-            if state != get_cell(x, y):
-                set_cell(x, y, state)
+                        if neighbor_row[nx] == ALIVE:
+                            neighbors += 1
+                alive = row[x] == ALIVE
+                if alive and neighbors not in (2, 3):
+                    changes.append((x, y, DEAD))
+                elif not alive and neighbors == 3:
+                    changes.append((x, y, ALIVE))
+        ox, oy = self.camera.offset
+        for x, y, state in changes:
+            self.set_cell(x, y, state)
+            display_x = 2 * (x - ox)
+            display_y = y - oy
+            if (
+                0 <= display_x < DISPLAY_WIDTH
+                and 0 <= display_y < DISPLAY_HEIGHT
+            ):
                 if state == ALIVE:
-                    particles.emit(
-                        x + 0.5,
-                        y + 0.5,
+                    self.particles.emit(
+                        display_x + 0.5,
+                        display_y + 0.5,
                         life=0.5,
                         char="*",
                         color=BIRTH_COLOR,
                     )
                 else:
-                    particles.emit(
-                        x + 0.5,
-                        y + 0.5,
+                    self.particles.emit(
+                        display_x + 0.5,
+                        display_y + 0.5,
                         life=0.5,
                         char="x",
                         color=DEATH_COLOR,
                     )
-        generation += 1
+        self.generation += 1
+        self.particles.update(1.0 / self.game.fps)
 
-    def render() -> None:
-        game.clear()
-        ox, oy = camera.offset
-        for y in range(LOGICAL_HEIGHT):
-            if not oy <= y < oy + DISPLAY_HEIGHT:
-                continue
-            for x in range(LOGICAL_WIDTH):
-                if not ox <= x < ox + DISPLAY_WIDTH:
-                    continue
-                state = get_cell(x, y)
-                if state == DEAD:
+    def render(self) -> None:
+        self._buffer.clear()
+        ox, oy = self.camera.offset
+        for y in range(oy, min(oy + VIEW_HEIGHT, LOGICAL_HEIGHT)):
+            for x in range(ox, min(ox + VIEW_WIDTH, LOGICAL_WIDTH)):
+                if self.get_cell(x, y) == DEAD:
                     continue
                 display_x = 2 * (x - ox)
                 display_y = y - oy
-                game.set(display_x, display_y, state, ALIVE_COLOR)
-                game.set(display_x + 1, display_y, state, ALIVE_COLOR)
-        cursor_display_x = 2 * (cx - ox)
-        cursor_display_y = cy - oy
-        if (
-            0 <= cursor_display_x < DISPLAY_WIDTH
-            and 0 <= cursor_display_y < DISPLAY_HEIGHT
-        ):
-            on_cell = get_cell(cx, cy) == ALIVE
-            cursor_char = CURSOR_FILLED if on_cell else CURSOR_OUTLINE
-            game.set(
-                cursor_display_x, cursor_display_y, cursor_char, CURSOR_COLOR
-            )
-        particles.update(1.0 / game.fps)
-        particles.draw(game.grid)
+                if (
+                    0 <= display_x < DISPLAY_WIDTH
+                    and 0 <= display_y < DISPLAY_HEIGHT
+                ):
+                    self._buffer.set(display_x, display_y, ALIVE, ALIVE_COLOR)
+                if (
+                    0 <= display_x + 1 < DISPLAY_WIDTH
+                    and 0 <= display_y < DISPLAY_HEIGHT
+                ):
+                    self._buffer.set(
+                        display_x + 1, display_y, ALIVE, ALIVE_COLOR
+                    )
+        cursor_x = 2 * (self.cx - ox)
+        cursor_y = self.cy - oy
+        on_cell = self.get_cell(self.cx, self.cy) == ALIVE
+        cursor_char = CURSOR_FILLED if on_cell else CURSOR_OUTLINE
+        if 0 <= cursor_y < DISPLAY_HEIGHT:
+            for display_x in (cursor_x, cursor_x + 1):
+                if 0 <= display_x < DISPLAY_WIDTH:
+                    self._buffer.set(
+                        display_x, cursor_y, cursor_char, CURSOR_COLOR
+                    )
+        self.particles.draw(self._buffer)
         draw_text(
-            game.grid,
+            self._buffer,
             0,
             0,
-            [f"Gen: {generation}"],
-            color=Color("white"),
-            align_mode="left",
+            [f"Gen: {self.generation}"],
+            color=WHITE_COLOR,
         )
-        if paused:
+        if self.paused:
             draw_text(
-                game.grid,
+                self._buffer,
                 0,
                 DISPLAY_HEIGHT - 1,
                 ["PAUSED"],
-                color=Color("white"),
+                color=WHITE_COLOR,
                 align_mode="center",
             )
+        _sync_grid(self.game.grid, self._buffer)
 
-    game.on_key_down("Up", lambda _: move_cursor(0, -1))
-    game.on_key_down("Down", lambda _: move_cursor(0, 1))
-    game.on_key_down("Left", lambda _: move_cursor(-1, 0))
-    game.on_key_down("Right", lambda _: move_cursor(1, 0))
-    game.on_key_down("w", lambda _: move_cursor(0, -1))
-    game.on_key_down("s", lambda _: move_cursor(0, 1))
-    game.on_key_down("a", lambda _: move_cursor(-1, 0))
-    game.on_key_down("d", lambda _: move_cursor(1, 0))
-    game.bind_action("toggle_cell", "space")
-    game.bind_action("toggle_pause", "Return")
+    def _frame(self) -> None:
+        self.tick()
+        self.render()
 
-    def on_frame_callback() -> None:
-        tick()
-        if game.action_was_pressed("toggle_cell"):
-            toggle_cell()
-        if game.action_was_pressed("toggle_pause"):
-            toggle_pause()
-        render()
+    def run(self) -> None:
+        self.game.run(self._frame)
 
-    game.run(on_frame_callback)
+
+def main() -> None:
+    GameOfLife().run()
 
 
 if __name__ == "__main__":
